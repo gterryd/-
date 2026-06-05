@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>习概练习</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,sans-serif;background:#C7EDCC;padding:20px;line-height:1.6}
+.container{max-width:800px;margin:0 auto}
+h1{text-align:center;margin-bottom:20px;color:#333}
+.setup{background:#fff;padding:20px;border-radius:8px;margin-bottom:20px;box-shadow:0 2px 8px rgba(0,0,0,.1)}
+.setup label{display:block;margin:10px 0 4px;font-weight:bold;color:#555}
+.setup select,.setup button{width:100%;padding:10px;border:1px solid #ddd;border-radius:6px;font-size:15px;margin-bottom:8px}
+.setup button{background:#4caf50;color:#fff;border:none;cursor:pointer;font-weight:bold;font-size:16px}
+.setup button:hover{background:#388e3c}
+.quiz-area{display:none}
+.q-card{background:#fff;padding:20px;border-radius:8px;margin-bottom:16px;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.q-num{font-size:13px;color:#888;margin-bottom:6px}
+.q-text{font-size:15px;color:#222;margin-bottom:12px}
+.opts label{display:block;padding:8px 12px;margin:4px 0;border-radius:6px;cursor:pointer;border:1px solid #eee;transition:.2s}
+.opts label:hover{background:#e8f5e9}
+.opts input{margin-right:8px}
+.fill-input{width:100%;padding:10px;border:1px solid #ddd;border-radius:6px;font-size:14px}
+.btn-row{display:flex;gap:10px;margin:16px 0}
+.btn-row button{flex:1;padding:10px;border:none;border-radius:6px;font-size:15px;cursor:pointer;font-weight:bold}
+.btn-check{background:#2196f3;color:#fff}
+.btn-next{background:#ff9800;color:#fff}
+.btn-reset{background:#9e9e9e;color:#fff}
+.feedback{padding:10px;border-radius:6px;margin-top:10px;font-size:14px}
+.correct{background:#e8f5e9;color:#2e7d32;border:1px solid #a5d6a7}
+.wrong{background:#ffebee;color:#c62828;border:1px solid #ef9a9a}
+.score-bar{background:#fff;padding:12px 20px;border-radius:8px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.score-bar span{font-size:14px;color:#555}
+.progress{height:6px;background:#e0e0e0;border-radius:3px;flex:1;margin:0 16px}
+.progress-fill{height:100%;background:#4caf50;border-radius:3px;transition:width .3s}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>习概练习</h1>
+<div class="setup" id="setup">
+<label>选择模式</label>
+<select id="mode"><option value="select">选择题</option><option value="fill">填空题</option></select>
+<label>选择章节</label>
+<select id="chapter"></select>
+<button onclick="startQuiz()">开始练习</button>
+<button onclick="resumeSession()" id="btnResume" style="background:#ff9800;display:none">继续上次练习</button>
+<button onclick="showHistory()" style="background:#9c27b0">错题记录</button>
+</div>
+<div class="quiz-area" id="quizArea">
+<div class="score-bar">
+<span id="scoreText">0/0</span>
+<div class="progress"><div class="progress-fill" id="progressFill"></div></div>
+<span id="percentText">0%</span>
+</div>
+<div id="qContainer"></div>
+<div class="btn-row">
+<button class="btn-check" onclick="checkAnswer()">确认</button>
+<button class="btn-next" onclick="nextQuestion()">下一题</button>
+<button class="btn-reset" onclick="resetQuiz()">重新开始</button>
+</div>
+</div>
+</div>
+<script>
+const DATA={select:{chapters:[]},fill:{chapters:[]}};
+let quiz={questions:[],idx:0,correct:0,answered:false};
+
+const LS_HISTORY = 'xg_wrong_history';
+const LS_SESSION = 'xg_session';
+
+function loadHistory(){
+try{return JSON.parse(localStorage.getItem(LS_HISTORY))||[];}catch(e){return[];}
+}
+function saveHistory(arr){
+try{localStorage.setItem(LS_HISTORY,JSON.stringify(arr));}catch(e){}
+}
+function addWrongsToHistory(wrongs,mode){
+const hist=loadHistory();
+const now=new Date().toLocaleString('zh-CN');
+wrongs.forEach(q=>{
+const key=q.qtext.slice(0,60);
+const existing=hist.find(h=>h.key===key);
+if(existing){existing.count++;existing.time=now;}
+else hist.push({key,qtext:q.qtext,answers:q.answers||[],mode,time:now,count:1});
+});
+if(hist.length>500)hist.splice(0,hist.length-500);
+saveHistory(hist);
+}
+function saveSession(){
+try{
+const s={questions:quiz.questions,idx:quiz.idx,correct:quiz.correct,answered:quiz.answered,mode:quiz.mode,wrongs:quiz.wrongs};
+localStorage.setItem(LS_SESSION,JSON.stringify(s));
+}catch(e){}
+}
+function loadSession(){
+try{const s=JSON.parse(localStorage.getItem(LS_SESSION));if(s&&s.questions&&s.questions.length)return s;}catch(e){}
+return null;
+}
+function clearSession(){
+try{localStorage.removeItem(LS_SESSION);}catch(e){}
+}
+
+function parseSelect(text){
+const chapters=[];
+let cur=null;
+const lines=text.split('\n');
+for(let i=0;i<lines.length;i++){
+const ln=lines[i].trimEnd();
+if(/^(导论|第.+章)/.test(ln)&&!/^第\d+题/.test(ln)){
+cur={name:ln.trim(),questions:[]};
+chapters.push(cur);
+continue;
+}
+const m=ln.match(/^第(\d+)题\s+(.+)/);
+if(m&&cur){
+const qtext=m[2];
+const opts=[];
+for(let j=i+1;j<lines.length;j++){
+const ol=lines[j].trimEnd();
+if(/^[A-Z]\.\s*/.test(ol)){opts.push(ol);}
+else break;
+}
+cur.questions.push({qtext,opts});
+}
+}
+return chapters;
+}
+
+function parseFill(text){
+const chapters=[];
+let cur=null;
+const lines=text.split('\n');
+for(const ln of lines){
+const l=ln.trimEnd();
+if(/^(导论|第.+章)/.test(l)&&!/^第\d+题/.test(l)){
+cur={name:l.trim(),questions:[]};
+chapters.push(cur);
+continue;
+}
+const m=l.match(/^第(\d+)题\s+(.+)/);
+if(m&&cur){
+const raw=m[2];
+const answers=[];
+const display=raw.replace(/[（(]([^）)]+)[）)]/g,(match,p1)=>{
+const parts=p1.split(/[；;]/).map(s=>s.trim()).filter(Boolean);
+parts.forEach(p=>answers.push(p));
+return '（______）';
+});
+if(answers.length)cur.questions.push({qtext:display,answers});
+}
+}
+return chapters;
+}
+
+function getSelectAnswers(fillChapters,selectChapters){
+for(const sc of selectChapters){
+const fc=fillChapters.find(f=>f.name===sc.name);
+if(!fc)continue;
+for(let i=0;i<sc.questions.length;i++){
+const sq=sc.questions[i];
+if(i<fc.questions.length){
+const fa=fc.questions[i].answers;
+sq.answers=[...new Set(fa)];
+}
+}
+}
+}
+
+function loadData(){
+fetch('习概题目/quiz_select.txt').then(r=>r.text()).then(t=>{
+DATA.select.chapters=parseSelect(t);
+return fetch('习概题目/quiz_fill.txt');
+}).then(r=>r.text()).then(t=>{
+DATA.fill.chapters=parseFill(t);
+getSelectAnswers(DATA.fill.chapters,DATA.select.chapters);
+populateChapters();
+}).catch(()=>{
+const fi=document.createElement('div');
+fi.innerHTML='<p style="color:red;margin:10px 0">无法自动加载文件，请手动选择：</p><input type="file" id="f1" accept=".txt"><label style="font-size:12px">quiz_select.txt</label><input type="file" id="f2" accept=".txt"><label style="font-size:12px">quiz_fill.txt</label><button onclick="manualLoad()" style="margin-top:10px;padding:8px;background:#2196f3;color:#fff;border:none;border-radius:4px;cursor:pointer">加载</button>';
+document.getElementById('setup').insertBefore(fi,document.getElementById('setup').firstChild);
+});
+}
+
+function manualLoad(){
+const f1=document.getElementById('f1').files[0];
+const f2=document.getElementById('f2').files[0];
+if(!f1||!f2){alert('请选择两个文件');return;}
+const r1=new FileReader(),r2=new FileReader();
+r1.onload=()=>{
+DATA.select.chapters=parseSelect(r1.result);
+r2.readAsText(f2,'utf-8');
+};
+r2.onload=()=>{
+DATA.fill.chapters=parseFill(r2.result);
+getSelectAnswers(DATA.fill.chapters,DATA.select.chapters);
+populateChapters();
+};
+r1.readAsText(f1,'utf-8');
+}
+
+function populateChapters(){
+const sel=document.getElementById('chapter');
+sel.innerHTML='<option value="all">全部章节</option>';
+const mode=document.getElementById('mode').value;
+const chs=mode==='select'?DATA.select.chapters:DATA.fill.chapters;
+chs.forEach((c,i)=>{
+const o=document.createElement('option');
+o.value=i;o.textContent=`${c.name} (${c.questions.length}题)`;
+sel.appendChild(o);
+});
+}
+
+document.getElementById('mode').addEventListener('change',populateChapters);
+
+function startQuiz(){
+const mode=document.getElementById('mode').value;
+const chVal=document.getElementById('chapter').value;
+const chs=mode==='select'?DATA.select.chapters:DATA.fill.chapters;
+let questions=[];
+if(chVal==='all'){
+chs.forEach(c=>questions=questions.concat(c.questions));
+}else{
+questions=chs[parseInt(chVal)].questions.slice();
+}
+questions=questions.filter(q=>mode==='fill'?q.answers&&q.answers.length:q.opts&&q.opts.length);
+for(let i=questions.length-1;i>0;i--){
+const j=Math.floor(Math.random()*(i+1));
+[questions[i],questions[j]]=[questions[j],questions[i]];
+}
+quiz={questions,idx:0,correct:0,answered:false,mode,wrongs:[]};
+document.getElementById('setup').style.display='none';
+document.getElementById('quizArea').style.display='block';
+showQuestion();
+}
+
+function correctIdxsCount(q){
+if(!q.answers||!q.opts)return 0;
+let count=0;
+q.opts.forEach(o=>{
+const optText=o.replace(/^[A-Z]\.\s*/,'').trim();
+let matched=false;
+for(const a of q.answers){
+if(normCmp(optText,a)){matched=true;break;}
+}
+if(!matched){
+const optNorm=optText.replace(/[\s,，.．。、；;：:""''（）()\-\u3000\.]/g,'');
+const allIn=q.answers.every(a=>optNorm.includes(a.replace(/[\s,，.．。、；;：:""''（）()\-\u3000\.]/g,'')));
+if(allIn&&q.answers.length>1)matched=true;
+}
+if(matched)count++;
+});
+return count;
+}
+
+function showQuestion(){
+if(quiz.idx>=quiz.questions.length){showResult();return;}
+const q=quiz.questions[quiz.idx];
+quiz.answered=false;
+const c=document.getElementById('qContainer');
+let html=`<div class="q-card"><div class="q-num">第 ${quiz.idx+1}/${quiz.questions.length} 题</div><div class="q-text">${escHtml(q.qtext)}</div>`;
+if(quiz.mode==='select'){
+const isMulti=q.answers&&correctIdxsCount(q)>1;
+const type=isMulti?'checkbox':'radio';
+const shuffled=q.opts.map((o,i)=>({o,i}));
+for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
+html+='<div class="opts">';
+shuffled.forEach(item=>{
+html+=`<label><input type="${type}" name="ans" value="${item.i}">${escHtml(item.o)}</label>`;
+});
+html+='</div>';
+if(isMulti)html+='<div style="font-size:12px;color:#888;margin-top:4px">（多选题）</div>';
+}else{
+const blanks=q.answers.length;
+for(let i=0;i<blanks;i++){
+html+=`<input class="fill-input" placeholder="第${i+1}个空" style="margin-bottom:6px" data-idx="${i}">`;
+}
+}
+html+='<div id="feedback"></div></div>';
+c.innerHTML=html;
+updateScore();
+}
+
+function checkAnswer(){
+if(quiz.answered)return;
+quiz.answered=true;
+const q=quiz.questions[quiz.idx];
+const fb=document.getElementById('feedback');
+let isCorrect=false;
+if(quiz.mode==='select'){
+const checked=[...document.querySelectorAll('input[name="ans"]:checked')].map(el=>parseInt(el.value));
+if(!checked.length){quiz.answered=false;alert('请选择答案');return;}
+const correctIdxs=[];
+if(q.answers){
+q.opts.forEach((o,i)=>{
+const optText=o.replace(/^[A-Z]\.\s*/,'').trim();
+let matched=false;
+for(const a of q.answers){
+if(normCmp(optText,a)){matched=true;break;}
+}
+if(!matched){
+const allInOpt=q.answers.every(a=>normCmp(optText,a)||optText.replace(/[\s,，.．。、；;：:""''（）()\-\u3000\.]/g,'').includes(a.replace(/[\s,，.．。、；;：:""''（）()\-\u3000\.]/g,'')));
+if(allInOpt&&q.answers.length>1)matched=true;
+}
+if(matched)correctIdxs.push(i);
+});
+}
+isCorrect=correctIdxs.length===checked.length&&correctIdxs.every(i=>checked.includes(i));
+if(isCorrect){
+fb.className='feedback correct';
+fb.textContent='正确！';
+}else{
+fb.className='feedback wrong';
+fb.innerHTML='错误。正确答案：'+q.answers.map(a=>escHtml(a)).join('；');
+}
+}else{
+const inputs=document.querySelectorAll('.fill-input');
+let allRight=true;
+inputs.forEach((inp,i)=>{
+const userAns=inp.value.trim();
+const correct=q.answers[i]||'';
+const parts=correct.split(/[；;]/).map(s=>s.trim());
+const hit=parts.some(p=>normCmp(userAns,p));
+if(hit){inp.style.borderColor='#4caf50';}
+else{inp.style.borderColor='#f44336';allRight=false;}
+});
+isCorrect=allRight;
+if(isCorrect){
+fb.className='feedback correct';
+fb.textContent='正确！';
+}else{
+fb.className='feedback wrong';
+fb.innerHTML='正确答案：'+q.answers.map(a=>escHtml(a)).join('；');
+}
+}
+if(isCorrect)quiz.correct++;
+else quiz.wrongs.push(q);
+updateScore();
+saveSession();
+}
+
+function normCmp(a,b){
+if(!a||!b)return false;
+const na=a.replace(/[\s,，.．。、；;：:""''（）()\-\u3000\.]/g,'');
+const nb=b.replace(/[\s,，.．。、；;：:""''（）()\-\u3000\.]/g,'');
+if(!na||!nb)return false;
+if(na===nb)return true;
+const longer=na.length>=nb.length?na:nb;
+const shorter=na.length<nb.length?na:nb;
+if(longer.includes(shorter)&&shorter.length>=longer.length*0.85)return true;
+return false;
+}
+
+function nextQuestion(){
+if(!quiz.answered){alert('请先确认答案');return;}
+quiz.idx++;
+saveSession();
+showQuestion();
+}
+
+function updateScore(){
+document.getElementById('scoreText').textContent=`${quiz.correct}/${quiz.idx+(quiz.answered?1:0)} 正确`;
+const total=quiz.questions.length;
+const pct=total?Math.round((quiz.idx+(quiz.answered?1:0))/total*100):0;
+document.getElementById('progressFill').style.width=pct+'%';
+document.getElementById('percentText').textContent=pct+'%';
+}
+
+function showResult(){
+const c=document.getElementById('qContainer');
+const pct=quiz.questions.length?Math.round(quiz.correct/quiz.questions.length*100):0;
+if(quiz.wrongs.length)addWrongsToHistory(quiz.wrongs,quiz.mode);
+clearSession();
+let html=`<div class="q-card"><h2 style="text-align:center;margin-bottom:10px">练习完成</h2><p style="text-align:center;font-size:20px">${quiz.correct}/${quiz.questions.length} 正确 (${pct}%)</p>`;
+if(quiz.wrongs.length){
+html+=`<p style="text-align:center;color:#f44336;margin-top:10px">错题 ${quiz.wrongs.length} 道</p>`;
+html+=`<div style="display:flex;gap:10px;justify-content:center;margin-top:16px"><button onclick="retryWrongs()" style="padding:10px 20px;background:#ff9800;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:15px;font-weight:bold">重做错题</button><button onclick="resetQuiz()" style="padding:10px 20px;background:#9e9e9e;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:15px;font-weight:bold">返回首页</button></div>`;
+}else{
+html+=`<p style="text-align:center;color:#4caf50;margin-top:10px">全部正确！</p>`;
+html+=`<div style="display:flex;gap:10px;justify-content:center;margin-top:16px"><button onclick="resetQuiz()" style="padding:10px 20px;background:#4caf50;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:15px;font-weight:bold">返回首页</button></div>`;
+}
+html+=`</div>`;
+c.innerHTML=html;
+}
+
+function retryWrongs(){
+const questions=quiz.wrongs.slice();
+for(let i=questions.length-1;i>0;i--){
+const j=Math.floor(Math.random()*(i+1));
+[questions[i],questions[j]]=[questions[j],questions[i]];
+}
+quiz={questions,idx:0,correct:0,answered:false,mode:quiz.mode,wrongs:[]};
+showQuestion();
+}
+
+function resetQuiz(){
+clearSession();
+document.getElementById('setup').style.display='block';
+document.getElementById('quizArea').style.display='none';
+checkResumeBtn();
+}
+
+function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+function resumeSession(){
+const s=loadSession();
+if(!s)return;
+quiz=s;
+document.getElementById('setup').style.display='none';
+document.getElementById('quizArea').style.display='block';
+showQuestion();
+}
+function checkResumeBtn(){
+const s=loadSession();
+document.getElementById('btnResume').style.display=s?'block':'none';
+}
+function showHistory(){
+const hist=loadHistory();
+const c=document.getElementById('qContainer');
+document.getElementById('setup').style.display='none';
+document.getElementById('quizArea').style.display='block';
+if(!hist.length){
+c.innerHTML='<div class="q-card"><p style="text-align:center;color:#888">暂无错题记录</p><div style="margin-top:16px;text-align:center"><button onclick="backFromHistory()" style="padding:8px 20px;background:#9e9e9e;color:#fff;border:none;border-radius:4px;cursor:pointer">返回</button></div></div>';
+}else{
+const stats={};
+hist.forEach(h=>{const k=h.qtext.slice(0,30);stats[k]=(stats[k]||0)+1;});
+let html=`<div class="q-card"><h2 style="margin-bottom:10px">错题记录 (共${hist.length}条)</h2>`;
+html+=`<p style="font-size:13px;color:#888;margin-bottom:12px">按错误次数排序（多→少）</p>`;
+const show=hist.slice().sort((a,b)=>(b.count||1)-(a.count||1)).slice(0,30);
+show.forEach(h=>{
+html+=`<div style="border-bottom:1px solid #eee;padding:8px 0;font-size:13px"><div style="color:#333">${escHtml(h.qtext.slice(0,80))}${h.qtext.length>80?'...':''}</div><div style="color:#4caf50">答案: ${escHtml((h.answers||[]).join('；'))}</div><div style="color:#aaa;font-size:11px">错${h.count||1}次 | ${h.time||''} | ${h.mode==='fill'?'填空':'选择'}</div></div>`;
+});
+html+=`<div style="margin-top:16px;display:flex;gap:10px"><button onclick="backFromHistory()" style="flex:1;padding:8px;background:#9e9e9e;color:#fff;border:none;border-radius:4px;cursor:pointer">返回</button><button onclick="clearHistory()" style="flex:1;padding:8px;background:#f44336;color:#fff;border:none;border-radius:4px;cursor:pointer">清空记录</button></div></div>`;
+c.innerHTML=html;
+}
+}
+function backFromHistory(){
+document.getElementById('setup').style.display='block';
+document.getElementById('quizArea').style.display='none';
+}
+function clearHistory(){
+if(!confirm('确定清空所有错题记录？'))return;
+saveHistory([]);
+showHistory();
+}
+
+window.addEventListener('beforeunload',()=>{ if(quiz.questions.length&&quiz.idx<quiz.questions.length)saveSession(); });
+
+loadData();
+setTimeout(checkResumeBtn,200);
+</script>
+</body>
+</html>
